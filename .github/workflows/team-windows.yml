@@ -1,10 +1,12 @@
-# The team's Windows installer, from this fork: run by hand (Actions > Team Windows installer > Run workflow), or on a tag
-# team-v* (team-v1.0.0-pre.1.1), which also publishes it as that tag's release. Built with BIMCRAFT_NO_UPDATES, so the app never
+# The team's Windows installer, from this fork: on a push to the branch team-release (released as team-v<version>.<run number>),
+# on a tag team-v* (released under it, also when the tag came with a release made on GitHub), or by hand (kept as the run's
+# artifact only). Built with BIMCRAFT_NO_UPDATES, so the app never
 # updates itself to the upstream release, which would drop the team's changes (docs: the fork's ADR 0001).
 name: Team Windows installer
 
 on:
   push:
+    branches: [team-release]
     tags: ["team-v*"]
   workflow_dispatch:
 
@@ -41,7 +43,8 @@ jobs:
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "team-dev" }
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_REF_NAME -eq 'team-release') { "team-v$version.$env:GITHUB_RUN_NUMBER" } else { "team-dev" }
+          Add-Content -Path $env:GITHUB_ENV -Value "TAG=$tag"
           dotnet tool install --global wix --version 5.0.2
           $wix = "$env:USERPROFILE\.dotnet\tools\wix.exe"
           & $wix extension add -g WixToolset.UI.wixext/5.0.2
@@ -65,9 +68,16 @@ jobs:
             ${{ env.PORTABLE }}
 
       - name: Release
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.ref_name == 'team-release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME $env:MSI $env:PORTABLE --repo $env:GITHUB_REPOSITORY --prerelease --title "BIMCraft team build $env:GITHUB_REF_NAME" --notes "Team build from tag v1.0.0-pre.1: guests' agents may edit (Co-Work), team code, no self-update."
+          $notes = "Team build on upstream v1.0.0-pre.1: guests' agents may edit (Co-Work), team code, no self-update."
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $env:MSI $env:PORTABLE --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $env:TAG $env:MSI $env:PORTABLE --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "BIMCraft team build $env:TAG" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
