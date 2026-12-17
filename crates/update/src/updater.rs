@@ -363,6 +363,10 @@ fn fit(release: Release, install: Option<&Install>) -> Release {
 
 /// [`phones_home`] for this process: asked by the updater and by the plugins' update channels.
 pub fn may_phone_home() -> bool {
+    // A team's own build (built with `BIMCRAFT_NO_UPDATES` set) never updates itself to the upstream release, which would drop its changes.
+    if option_env!("BIMCRAFT_NO_UPDATES").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
     let flatpak = detect::in_flatpak(std::env::var_os("FLATPAK_ID"), Path::new("/.flatpak-info").exists());
     phones_home(std::env::var_os(NO_CHECK), flatpak)
 }

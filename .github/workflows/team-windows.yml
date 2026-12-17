@@ -1,0 +1,73 @@
+# The team's Windows installer, from this fork: run by hand (Actions > Team Windows installer > Run workflow), or on a tag
+# team-v* (team-v1.0.0-pre.1.1), which also publishes it as that tag's release. Built with BIMCRAFT_NO_UPDATES, so the app never
+# updates itself to the upstream release, which would drop the team's changes (docs: the fork's ADR 0001).
+name: Team Windows installer
+
+on:
+  push:
+    tags: ["team-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BIMCRAFT_NO_UPDATES: "1"
+  # Scrambles a user's saved AI key (crates/assistant/src/seal.rs); set the repository secret BIMCRAFT_KEY_SECRET to use your own.
+  BIMCRAFT_KEY_SECRET: ${{ secrets.BIMCRAFT_KEY_SECRET }}
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: rustup update stable && rustup default stable
+
+      # The tests of what the team changed: Co-Work (guests' agents, the team code) and the agents' bridge.
+      - name: Test
+        run: |
+          cargo test --locked -p bimcraft-cowork
+          cargo test --locked -p bimcraft-core --lib -- cowork bridge
+
+      - name: Build
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p bimcraft -p bimcraft-cli
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "team-dev" }
+          dotnet tool install --global wix --version 5.0.2
+          $wix = "$env:USERPROFILE\.dotnet\tools\wix.exe"
+          & $wix extension add -g WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = "bimcraft-$version-$tag-windows-x64.msi"
+          & $wix build packaging/windows/bimcraft.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=$($version.Split('-')[0]) -d BinDir=target\x86_64-pc-windows-msvc\release -o $msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Value "MSI=$msi"
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          packaging/windows/portable.ps1 -Version $version -BinDir target\x86_64-pc-windows-msvc\release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bimcraft-team-windows-x64
+          path: |
+            ${{ env.MSI }}
+            ${{ env.PORTABLE }}
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create $env:GITHUB_REF_NAME $env:MSI $env:PORTABLE --repo $env:GITHUB_REPOSITORY --prerelease --title "BIMCraft team build $env:GITHUB_REF_NAME" --notes "Team build from tag v1.0.0-pre.1: guests' agents may edit (Co-Work), team code, no self-update."
