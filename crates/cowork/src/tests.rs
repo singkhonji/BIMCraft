@@ -93,6 +93,26 @@ fn hex(s: &str) -> Vec<u8> {
 }
 
 #[test]
+fn a_host_started_under_a_teams_code_keeps_it_and_a_guest_with_it_joins() {
+    let team = Code::parse("7KQ2-M9XD-4TPA-R3HC").unwrap();
+    let config = HostConfig {
+        addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        version: VERSION.into(),
+        name: "Ana".into(),
+        project: "House".into(),
+        discovery: None,
+        timing: quick(),
+        wake: Arc::new(|| {}),
+    };
+    let host = Host::start_with(config, Some(team.clone())).unwrap();
+    assert!(host.code() == &team, "the team's code, not a new one");
+    let (_guest, peer) = join(&host, "Bo");
+    assert!(peer > 0);
+    // Without one, each host has a new code.
+    assert!(self::host().code() != &team);
+}
+
+#[test]
 fn a_code_is_sixteen_letters_that_read_back_forgivingly_and_refuse_typos() {
     let code = Code::new().unwrap();
     let text = code.to_string();

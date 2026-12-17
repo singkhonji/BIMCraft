@@ -313,8 +313,13 @@ struct Lease {
 impl Hosting {
     /// Starts hosting `session`'s project: the host's own steps are `config.name`'s from now on, so its undo is its own.
     pub fn start(config: HostConfig, session: &mut Session) -> io::Result<Hosting> {
+        Hosting::start_with(config, session, None)
+    }
+
+    /// [`Hosting::start`] under `code` when one is given (a team's code), else a new one.
+    pub fn start_with(config: HostConfig, session: &mut Session, code: Option<crate::Code>) -> io::Result<Hosting> {
         let name = config.name.clone();
-        let host = Host::start(config)?;
+        let host = Host::start_with(config, code)?;
         session.author = Some(name.clone());
         let project = session.model.uid;
         let sent = Arc::clone(&session.model);

@@ -172,7 +172,15 @@ impl Host {
     /// Listens where `config` says, with a new code, and answers on the LAN if it says so. A discovery port that can't be had
     /// (another host on this machine has it) leaves the host listening but out of sight: [`Host::discovery_port`] says none.
     pub fn start(config: HostConfig) -> io::Result<Host> {
-        let code = Code::new().map_err(io::Error::other)?;
+        Host::start_with(config, None)
+    }
+
+    /// [`Host::start`] with `code` when one is given (a team's code, kept in Settings > Co-Work), else a new one.
+    pub fn start_with(config: HostConfig, code: Option<Code>) -> io::Result<Host> {
+        let code = match code {
+            Some(code) => code,
+            None => Code::new().map_err(io::Error::other)?,
+        };
         let listener = TcpListener::bind(config.addr)?;
         let at = listener.local_addr()?;
         let local = match at.ip() {

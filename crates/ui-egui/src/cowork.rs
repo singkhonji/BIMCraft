@@ -55,6 +55,8 @@ pub struct Prefs {
     pub agents: bool,
     /// Whether someone without the code may ask to join.
     pub knocks: bool,
+    /// The team's code: a host starts under it instead of a new one, and the Join dialog starts with it. Empty: a new code each time.
+    pub team_code: String,
     /// Whether the host's AI key answers guests who have none.
     pub lend_key: bool,
     /// Whether, as a guest, this window's key answers others who have none.
@@ -72,6 +74,7 @@ impl Default for Prefs {
             edit: true,
             agents: false,
             knocks: true,
+            team_code: String::new(),
             lend_key: true,
             lending: Lending::Ask,
         }
@@ -81,7 +84,7 @@ impl Default for Prefs {
 impl Prefs {
     pub fn to_json(&self) -> Value {
         let (lend_key, lending, knocks) = (self.lend_key, self.lending.key(), self.knocks);
-        json!({"name": self.name, "addr": self.addr, "port": self.port, "visible": self.visible, "edit": self.edit, "agents": self.agents, "knocks": knocks, "lend_key": lend_key, "lending": lending})
+        json!({"name": self.name, "addr": self.addr, "port": self.port, "visible": self.visible, "edit": self.edit, "agents": self.agents, "knocks": knocks, "team_code": self.team_code, "lend_key": lend_key, "lending": lending})
     }
 
     pub fn from_json(v: &Value, base: Prefs) -> Prefs {
@@ -93,6 +96,7 @@ impl Prefs {
             edit: v["edit"].as_bool().unwrap_or(base.edit),
             agents: v["agents"].as_bool().unwrap_or(base.agents),
             knocks: v["knocks"].as_bool().unwrap_or(base.knocks),
+            team_code: v["team_code"].as_str().filter(|c| Code::parse(c).is_ok()).map_or(base.team_code, str::to_string),
             lend_key: v["lend_key"].as_bool().unwrap_or(base.lend_key),
             lending: v["lending"].as_str().and_then(Lending::from_key).unwrap_or(base.lending),
         }
@@ -147,7 +151,7 @@ impl BimApp {
     /// Collaborate > Co-Work (CW).
     pub(crate) fn open_cowork(&mut self) {
         if self.cowork_dialog.is_none() {
-            self.cowork_dialog = Some(Dialog::default());
+            self.cowork_dialog = Some(Dialog { code: self.cowork_prefs.team_code.clone(), ..Dialog::default() });
         }
     }
 
@@ -557,7 +561,9 @@ impl BimApp {
             timing: Timing::default(),
             wake: Arc::new(move || wake.request_repaint()),
         };
-        let mut hosting = Hosting::start(config, &mut self.session)
+        let team = p.team_code.trim();
+        let code = if team.is_empty() { None } else { Some(Code::parse(team).map_err(|e| tf("Team code: {}", &[&e]))?) };
+        let mut hosting = Hosting::start_with(config, &mut self.session, code)
             .map_err(|e| tf("Couldn't listen on port {}: {}", &[&p.port.to_string(), &e.to_string()]))?;
         hosting.edit = p.edit;
         hosting.agents = p.agents;
@@ -826,6 +832,14 @@ impl BimApp {
         ));
         ui.checkbox(&mut p.knocks, t("Others may ask to join without the code"))
             .on_hover_text(t("You let each in yourself, once they read out the digits your screen shows"));
+        ui.horizontal(|ui| {
+            ui.label(t("Team code:"));
+            ui.add_sized([220.0, 22.0], egui::TextEdit::singleline(&mut p.team_code).password(true).hint_text("XXXX-XXXX-XXXX-XXXX"))
+                .on_hover_text(t("A code your team shares: you host under it instead of a new code each time, and Join starts with it. Empty: a new code each time"));
+        });
+        if let Err(e) = Some(p.team_code.trim()).filter(|c| !c.is_empty()).map_or(Ok(()), |c| Code::parse(c).map(|_| ())) {
+            ui.label(RichText::new(e).color(pal().error));
+        }
         ui.add_space(6.0);
         ui.label(t("The shared AI chat: whoever has an AI key of their own uses it; one who has none is lent one."));
         ui.checkbox(&mut p.lend_key, t("Guests without an AI key may use mine"));
