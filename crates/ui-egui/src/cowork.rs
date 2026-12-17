@@ -51,6 +51,8 @@ pub struct Prefs {
     pub visible: bool,
     /// Whether guests may edit, or only look.
     pub edit: bool,
+    /// Whether guests' agents (Claude on a guest's control port) may edit too, when guests may. Off unless the host turns it on.
+    pub agents: bool,
     /// Whether someone without the code may ask to join.
     pub knocks: bool,
     /// Whether the host's AI key answers guests who have none.
@@ -68,6 +70,7 @@ impl Default for Prefs {
             port: PORT,
             visible: true,
             edit: true,
+            agents: false,
             knocks: true,
             lend_key: true,
             lending: Lending::Ask,
@@ -78,7 +81,7 @@ impl Default for Prefs {
 impl Prefs {
     pub fn to_json(&self) -> Value {
         let (lend_key, lending, knocks) = (self.lend_key, self.lending.key(), self.knocks);
-        json!({"name": self.name, "addr": self.addr, "port": self.port, "visible": self.visible, "edit": self.edit, "knocks": knocks, "lend_key": lend_key, "lending": lending})
+        json!({"name": self.name, "addr": self.addr, "port": self.port, "visible": self.visible, "edit": self.edit, "agents": self.agents, "knocks": knocks, "lend_key": lend_key, "lending": lending})
     }
 
     pub fn from_json(v: &Value, base: Prefs) -> Prefs {
@@ -88,6 +91,7 @@ impl Prefs {
             port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(base.port),
             visible: v["visible"].as_bool().unwrap_or(base.visible),
             edit: v["edit"].as_bool().unwrap_or(base.edit),
+            agents: v["agents"].as_bool().unwrap_or(base.agents),
             knocks: v["knocks"].as_bool().unwrap_or(base.knocks),
             lend_key: v["lend_key"].as_bool().unwrap_or(base.lend_key),
             lending: v["lending"].as_str().and_then(Lending::from_key).unwrap_or(base.lending),
@@ -556,6 +560,7 @@ impl BimApp {
         let mut hosting = Hosting::start(config, &mut self.session)
             .map_err(|e| tf("Couldn't listen on port {}: {}", &[&p.port.to_string(), &e.to_string()]))?;
         hosting.edit = p.edit;
+        hosting.agents = p.agents;
         hosting.host().set_knocks(p.knocks);
         self.cowork = Some(Live::Host(hosting));
         Ok(())
@@ -666,6 +671,11 @@ impl BimApp {
                         if ui.checkbox(&mut h.edit, t("Guests may edit")).changed() {
                             self.cowork_prefs.edit = h.edit;
                         }
+                        ui.add_enabled_ui(h.edit, |ui| {
+                            if ui.checkbox(&mut h.agents, t("Guests' agents may edit")).changed() {
+                                self.cowork_prefs.agents = h.agents;
+                            }
+                        });
                         if ui.checkbox(&mut self.cowork_prefs.knocks, t("Others may ask to join without the code")).changed() {
                             h.host().set_knocks(self.cowork_prefs.knocks);
                         }
@@ -811,6 +821,9 @@ impl BimApp {
         ));
         ui.checkbox(&mut p.edit, t("Guests may edit"))
             .on_hover_text(t("Off, guests only look: they see the project and the others, and change nothing"));
+        ui.add_enabled(p.edit, egui::Checkbox::new(&mut p.agents, t("Guests' agents may edit"))).on_hover_text(t(
+            "On, an agent connected to a guest's window (Claude over MCP) edits as that guest, and its steps say (Claude). Off, guests' agents only read",
+        ));
         ui.checkbox(&mut p.knocks, t("Others may ask to join without the code"))
             .on_hover_text(t("You let each in yourself, once they read out the digits your screen shows"));
         ui.add_space(6.0);

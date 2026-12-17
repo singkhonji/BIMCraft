@@ -243,6 +243,8 @@ pub struct Hosting {
     name: String,
     /// Whether guests may edit, or only look.
     pub edit: bool,
+    /// Whether guests' agents (on a guest's control port) may edit too, when guests may; off unless the host turns it on.
+    pub agents: bool,
     /// The guests by number, which is join order, with the names their steps carry (no two the same, nor the host's), their
     /// colours and where they are.
     people: BTreeMap<u32, Other>,
@@ -279,6 +281,8 @@ pub struct Hosting {
     answered_order: std::collections::VecDeque<(u64, u64)>,
     /// Whether guests may edit, as they were last told: a guest's copy refuses an edit at once when they may only look.
     told_edit: bool,
+    /// Whether guests' agents may edit, as the guests were last told.
+    told_agents: bool,
     /// The last deltas sent, by number, packed as they went, and their bytes: a guest that comes back takes those after its own.
     recent: std::collections::VecDeque<(u64, Arc<[u8]>)>,
     recent_bytes: usize,
@@ -322,6 +326,7 @@ impl Hosting {
             host,
             name,
             edit: true,
+            agents: false,
             people,
             mine: None,
             sent,
@@ -341,6 +346,7 @@ impl Hosting {
             answered: BTreeMap::new(),
             answered_order: Default::default(),
             told_edit: true,
+            told_agents: false,
             recent: Default::default(),
             recent_bytes: 0,
             tokens: BTreeMap::new(),
@@ -605,7 +611,7 @@ impl Hosting {
                 HostEvent::KnockGone { knock } => said.push(Happened::KnockGone(knock)),
             }
         }
-        if self.edit != self.told_edit {
+        if self.edit != self.told_edit || self.agents != self.told_agents {
             self.send_people();
         }
         self.flush(session, 0, &mut said);
@@ -633,7 +639,8 @@ impl Hosting {
             return false;
         }
         self.host.send(peer, &json!({"op": "you", "you": peer}));
-        self.host.send(peer, &json!({"op": "welcome", "resume": true, "host": self.name, "seq": seq, "edit": self.edit}));
+        self.host
+            .send(peer, &json!({"op": "welcome", "resume": true, "host": self.name, "seq": seq, "edit": self.edit, "agents": self.agents}));
         for (_, bytes) in self.recent.iter().filter(|(n, _)| *n > seq) {
             self.host.send_packed(peer, Arc::clone(bytes));
         }
@@ -659,8 +666,8 @@ impl Hosting {
 
     fn send_people(&mut self) {
         let people: Vec<Value> = self.people.iter().map(|(id, o)| json!({"id": id, "name": o.name, "colour": o.colour})).collect();
-        self.host.broadcast(&json!({"op": "people", "host": self.name, "people": people, "edit": self.edit}), None);
-        self.told_edit = self.edit;
+        self.host.broadcast(&json!({"op": "people", "host": self.name, "people": people, "edit": self.edit, "agents": self.agents}), None);
+        (self.told_edit, self.told_agents) = (self.edit, self.agents);
     }
 
     /// What changed since the guests were last sent the model, sent as `by`'s (0, the host's).
@@ -673,7 +680,7 @@ impl Hosting {
             Delta::Elements { .. } | Delta::Settings { .. } => 0,
         };
         Budget::start(size as u64, 2).map_err(|e| format!("the project couldn't go to a guest: {e}"))?;
-        Ok(wire::packed(&json!({"op": op, "host": self.name, "seq": self.seq, "edit": self.edit, "delta": d})))
+        Ok(wire::packed(&json!({"op": op, "host": self.name, "seq": self.seq, "edit": self.edit, "agents": self.agents, "delta": d})))
     }
 
     fn flush(&mut self, session: &Session, by: u32, said: &mut Vec<Happened>) {
@@ -739,7 +746,11 @@ impl Hosting {
             return;
         }
         let made_in = MadeIn { phase: text(&msg["phase"]), option: text(&msg["option"]), demolish: text(&msg["demolish"]) };
+        // A guest's agent's edit: refused unless the host lets agents edit; made, it is the guest's step, marked as an agent's.
+        let agent = edits && msg["agent"] == json!(true);
+        session.agent = agent;
         let result = match msg["op"].as_str() {
+            _ if agent && !self.agents => Err(cowork::AGENTS.to_string()),
             Some("take") => match text(&msg["what"]) {
                 Some(what) => self.take(session, peer, &what).map(|()| Value::Null),
                 None => Err("a `take` says `what` it changes".into()),
@@ -838,6 +849,7 @@ impl Hosting {
             }
             _ => return,
         };
+        session.agent = false;
         self.flush_for(session, peer, &msg["ref"], said);
         // The answer says which delta it follows: one in the background may come after it, and the guest waits for that.
         let mut done = json!({"op": "done", "ref": msg["ref"], "seq": self.seq});
@@ -946,6 +958,10 @@ pub struct Joined {
     taken: Option<(u32, String)>,
     /// Whether the host lets guests edit, as it last said.
     may_edit: bool,
+    /// Whether the host lets guests' agents edit, as it last said.
+    may_agents: bool,
+    /// Whether what this window sends now is its agent's (a request on its control port): the host marks it, or refuses it.
+    agent: bool,
     /// The host's model as this window last had it, at `seq`; the window shows it with this window's own edits the host hasn't
     /// answered yet made on it ([`Pending`]), so a guest never waits for the host (slice 12).
     confirmed: Arc<Model>,
@@ -1058,6 +1074,8 @@ impl Joined {
             leases: BTreeMap::new(),
             taken: None,
             may_edit: welcome["edit"].as_bool().unwrap_or(true),
+            may_agents: welcome["agents"].as_bool().unwrap_or(false),
+            agent: false,
             confirmed,
             pending: Default::default(),
             token,
@@ -1248,12 +1266,18 @@ impl Joined {
             };
             return Err(format!("`{what}` would change the project, and {}", cowork::LOOK));
         }
+        if self.agent && !self.may_agents {
+            return Err(cowork::AGENTS.into());
+        }
         let read_only = session.read_only.take();
         let made = run.on(session);
         session.read_only = read_only;
         let made = made?;
         self.asked += 1;
         (msg["ref"], msg["token"]) = (json!(self.asked), json!(self.token));
+        if self.agent {
+            msg["agent"] = json!(true);
+        }
         // Unsent while the line is down, it goes when the window is back.
         if self.rejoining.is_none() {
             self.guest.send(&msg);
@@ -1279,6 +1303,17 @@ impl Joined {
     /// Whether the host lets guests edit, as it last said.
     pub fn may_edit(&self) -> bool {
         self.may_edit
+    }
+
+    /// Whether the host lets guests' agents edit, as it last said.
+    pub fn may_agents(&self) -> bool {
+        self.may_agents
+    }
+
+    /// Marks what this window sends from now as its agent's (`true`) or its own: the host makes an agent's edit the guest's step,
+    /// marked as an agent's, or refuses it when it doesn't let agents edit.
+    pub fn set_agent(&mut self, agent: bool) {
+        self.agent = agent;
     }
 
     /// Whether the host has answered every edit of this window's, so the copy is the host's model.
@@ -1312,6 +1347,9 @@ impl Joined {
         }
         self.asked += 1;
         (msg["ref"], msg["token"]) = (json!(self.asked), json!(self.token));
+        if self.agent {
+            msg["agent"] = json!(true);
+        }
         if !self.guest.send(&msg) {
             return Err("the connection to the host is gone".into());
         }
@@ -1424,6 +1462,7 @@ impl Joined {
         self.resyncing = false;
         self.you = welcome["you"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(self.you);
         self.may_edit = welcome["edit"].as_bool().unwrap_or(self.may_edit);
+        self.may_agents = welcome["agents"].as_bool().unwrap_or(self.may_agents);
         // Said again on the new line: where this window is, and its AI key.
         (self.mine, self.key) = (None, None);
         for p in &self.pending {
@@ -1541,6 +1580,7 @@ impl Joined {
                     .collect();
                 self.people = listed.iter().map(|(_, n, _)| n.clone()).collect();
                 self.may_edit = m["edit"].as_bool().unwrap_or(true);
+                self.may_agents = m["agents"].as_bool().unwrap_or(false);
                 // The others now, each keeping where it was.
                 let mut others = BTreeMap::from([(
                     0,

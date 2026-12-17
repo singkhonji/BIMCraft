@@ -15,6 +15,11 @@ use crate::ids::{Changed, Guid, LINKED};
 use crate::model::{Element, Id, Model};
 
 /// What a guest's edit is refused with while the host lets guests only look.
+/// What a step a guest's agent made carries after its label, so the history says an agent made it: "Create Pipes (Claude)".
+pub const AGENT_MARK: &str = " (Claude)";
+/// Why a guest's agent's edit is refused when the host lets guests edit but not their agents.
+pub const AGENTS: &str =
+    "the host lets guests' agents only look: the host lets them edit in the Co-Work dialog, with Guests' agents may edit";
 pub const LOOK: &str = "the host lets guests only look: the host lets them edit in the Co-Work dialog, with Guests may edit";
 
 /// What changed from one model to the next, as a guest's copy takes it in.

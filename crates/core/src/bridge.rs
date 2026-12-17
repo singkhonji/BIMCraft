@@ -202,7 +202,7 @@ pub fn parse(line: &str, token: &str) -> Result<Request, Error> {
 }
 
 /// Refuses a command that would replace the project, by whatever name (an id or a shortcut, in any case).
-fn refuse(command: &str) -> Result<(), String> {
+pub fn refuse(command: &str) -> Result<(), String> {
     match find(command) {
         Some(c) if REFUSED.contains(&c.id) => Err(format!(
             "`{}` would replace the project the window has open, which is the user's: an agent never starts, opens or recovers \
@@ -263,11 +263,7 @@ fn answer(session: &mut Session, request: &Request, access: Access) -> Result<Va
             }
         },
         Request::Script { text, atomic, dry_run, .. } => {
-            for (n, line) in text.lines().enumerate() {
-                if let Ok(Some(line)) = crate::engine::script_line(line) {
-                    refuse(line.command).map_err(|e| format!("line {}: {e}", n + 1))?;
-                }
-            }
+            refuse_script(text)?;
             if *dry_run {
                 return session.script_dry_run(text);
             }
@@ -275,6 +271,16 @@ fn answer(session: &mut Session, request: &Request, access: Access) -> Result<Va
             Ok(json!(results))
         }
     }
+}
+
+/// Refuses a script with a line that would replace the project, before any line has run.
+pub fn refuse_script(text: &str) -> Result<(), String> {
+    for (n, line) in text.lines().enumerate() {
+        if let Ok(Some(line)) = crate::engine::script_line(line) {
+            refuse(line.command).map_err(|e| format!("line {}: {e}", n + 1))?;
+        }
+    }
+    Ok(())
 }
 
 /// The reply line for a result.

@@ -489,6 +489,38 @@ impl BimApp {
         }
     }
 
+    /// An agent's edit on a Co-Work guest's window, when the user lets agents edit: sent to the host as the guest's own command
+    /// is (`exec`, `exec_script`), marked as the agent's, so the host makes it the guest's step or refuses it when it doesn't let
+    /// guests' agents edit. None for anything else, which `bridge::run` answers on the guest's copy (reading only).
+    fn agent_as_guest(&mut self, request: &Request) -> Option<Result<Value, String>> {
+        if !self.guest() || !self.agents.edit {
+            return None;
+        }
+        let run = |app: &mut Self, f: &dyn Fn(&mut Self) -> Result<Value, String>| {
+            app.set_agent(true);
+            let result = f(app);
+            app.set_agent(false);
+            result
+        };
+        match request {
+            Request::Execute { command, params, read_only: false } => {
+                Some(bridge::refuse(command).and_then(|()| run(self, &|app| app.exec(command, params))))
+            }
+            // A guest's script goes to the host as one undo step, all or nothing, whether or not the agent asked for `atomic`.
+            Request::Script { text, dry_run: false, read_only: false, .. } => {
+                Some(bridge::refuse_script(text).and_then(|()| run(self, &|app| app.exec_script(text).map(Value::from))))
+            }
+            _ => None,
+        }
+    }
+
+    /// Marks what a guest's window sends the host from now as its agent's, or its own.
+    fn set_agent(&mut self, agent: bool) {
+        if let Some(crate::cowork::Live::Guest(joined)) = &mut self.cowork {
+            joined.set_agent(agent);
+        }
+    }
+
     /// Once a frame: what agents asked of the project since the last one is done, each as a command from a button is, and
     /// answered. While a file is being read or an update installed the project is about to be replaced: they wait.
     pub(crate) fn answer_agents(&mut self, ctx: &Context) {
@@ -508,6 +540,8 @@ impl BimApp {
             } else if matches!(&request, Request::Lifecycle { action: Lifecycle::Open, file: Some(file), .. } if crate::revit::is_revit(file))
             {
                 self.open_lifecycle_revit(&request)
+            } else if let Some(result) = self.agent_as_guest(&request) {
+                result
             } else {
                 self.made_in();
                 let access = if self.agents.edit { Access::Edit } else { Access::Read };

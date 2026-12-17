@@ -221,6 +221,9 @@ pub struct Session {
     /// says who made it ([`Step::by`]), and `undo` and `redo` take back only the author's own ([`Session::undo_own`]). None outside a
     /// session.
     pub author: Option<String>,
+    /// Whether the command run now is a guest's agent's, in a Co-Work session: its step is still the guest's own (`author`), and
+    /// its label says an agent made it ([`crate::cowork::AGENT_MARK`]).
+    pub agent: bool,
     /// What others are editing in a Co-Work session, by GUID, and who has each for the moment (a lease, `cowork::Leases`): a command
     /// of anyone else's that would change one is refused, naming who has it. Empty outside a session.
     pub held: std::collections::BTreeMap<crate::ids::Guid, String>,
@@ -451,6 +454,7 @@ impl Session {
             external: Vec::new(),
             read_only: None,
             author: None,
+            agent: false,
             held: Default::default(),
             project_held: None,
             progress: None,
@@ -1715,8 +1719,11 @@ impl Session {
     }
 
     /// `step` numbered, and by the session's author.
-    fn stamped(&mut self, step: Step) -> Step {
+    fn stamped(&mut self, mut step: Step) -> Step {
         self.steps_made += 1;
+        if self.agent && !step.label.ends_with(crate::cowork::AGENT_MARK) {
+            step.label.push_str(crate::cowork::AGENT_MARK);
+        }
         Step { by: self.author.clone(), n: self.steps_made, ..step }
     }
 

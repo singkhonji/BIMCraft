@@ -338,6 +338,49 @@ fn guests_only_look_when_the_host_says_so() {
 }
 
 #[test]
+fn a_guests_agent_edits_as_the_guest_only_when_the_host_lets_agents_edit() {
+    use bimcraft_core::cowork::AGENT_MARK;
+    let host = Host::start();
+    let (mut bo, mut copy) = join(&host, "Bo");
+    let n = walls(&copy.model);
+    assert!(bo.may_edit() && !bo.may_agents(), "guests edit, and their agents only look unless the host says so");
+    // Off: his agent's edit is refused, at once on his copy and by the host for a script; his agent still reads.
+    bo.set_agent(true);
+    let e = bo.exec(&mut copy, "wall", &wall(40000)).unwrap_err();
+    assert!(e.contains("agents only look"), "{e}");
+    let e = bo.script(&mut copy, "wall {\"points\": [[0, 43000], [6000, 43000]]}").unwrap_err();
+    assert!(e.contains("agents only look"), "{e}");
+    assert!(bo.exec(&mut copy, "inspect", &json!({})).is_ok());
+    bo.set_agent(false);
+    assert_eq!((walls(&copy.model), walls(&host.model())), (n, n));
+    // On: his agent's edit is his step, marked as an agent's.
+    host.on(|_, h| h.as_mut().unwrap().agents = true);
+    pump_until(&mut bo, &mut copy, Joined::may_agents);
+    bo.set_agent(true);
+    bo.exec(&mut copy, "wall", &wall(40000)).unwrap();
+    bo.set_agent(false);
+    settle(&mut bo, &mut copy);
+    assert_eq!(walls(&host.model()), n + 1);
+    let (label, by) = host.on(|s, _| (s.steps(false)[0].label.clone(), s.steps(false)[0].by.clone()));
+    assert!(label.ends_with(AGENT_MARK), "{label}");
+    assert_eq!(by.as_deref(), Some("Bo"), "the step is Bo's own");
+    // His own edit after it isn't marked, nor is the host's.
+    bo.exec(&mut copy, "wall", &wall(46000)).unwrap();
+    settle(&mut bo, &mut copy);
+    assert!(!host.on(|s, _| s.steps(false)[0].label.clone()).ends_with(AGENT_MARK));
+    host.on(|s, _| s.execute("wall", &wall(49000)).map(|_| ()).unwrap());
+    assert!(!host.on(|s, _| s.steps(false)[0].label.clone()).ends_with(AGENT_MARK));
+    // His undo takes back his own edits, his agent's among them.
+    bo.exec(&mut copy, "undo", &json!({})).unwrap();
+    bo.exec(&mut copy, "undo", &json!({})).unwrap();
+    until(&mut bo, &mut copy, |s| walls(&s.model) == n + 1);
+    assert_eq!(walls(&host.model()), n + 1, "the host's wall stays");
+    // Off again, the guests hear it.
+    host.on(|_, h| h.as_mut().unwrap().agents = false);
+    pump_until(&mut bo, &mut copy, |b| !b.may_agents());
+}
+
+#[test]
 fn another_project_in_the_hosts_session_never_reaches_the_guests() {
     let host = Host::start();
     let (mut bo, mut copy) = join(&host, "Bo");
